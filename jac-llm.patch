@@ -34,7 +34,7 @@ index 7885330..373064d 100644
              ggml-quants.h
 -            gguf.cpp)
 +            gguf.cpp
-+            ${CMAKE_CURRENT_SOURCE_DIR}/../../../../src/turboquant.c)
++            turboquant.c)
  
  set_target_properties(ggml-base PROPERTIES
      VERSION ${GGML_VERSION}
@@ -42,7 +42,7 @@ index 7885330..373064d 100644
  )
  
 -target_include_directories(ggml-base PRIVATE .)
-+target_include_directories(ggml-base PRIVATE . ${CMAKE_CURRENT_SOURCE_DIR}/../../../../src)
++target_include_directories(ggml-base PRIVATE . .)
  if (GGML_BACKEND_DL)
      target_compile_definitions(ggml-base PUBLIC GGML_BACKEND_DL)
  endif()
