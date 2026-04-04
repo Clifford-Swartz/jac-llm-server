@@ -459,3 +459,23 @@ void *pmem_mmap_native_range(int region_idx, uint64_t offset, uint64_t length) {
 }
 
 #endif /* __APPLE__ */
+
+/* ── Linux / generic stubs ───────────────────────────────────��────────────── */
+#if !defined(__APPLE__) && !defined(_WIN32)
+
+#include <sys/mman.h>
+#include <stdint.h>
+#include <stddef.h>
+
+void pmem_mmap_prefetch(void *addr, uint64_t offset, uint64_t length) {
+    /* On Linux with userfaultfd, just hint the kernel to prefault pages */
+    void *target = (char *)addr + offset;
+    madvise(target, (size_t)length, MADV_WILLNEED);
+}
+
+void *pmem_mmap_native_range(int region_idx, uint64_t offset, uint64_t length) {
+    (void)region_idx; (void)offset; (void)length;
+    return NULL; /* Not supported on Linux — Metal-only feature */
+}
+
+#endif /* !__APPLE__ && !_WIN32 */
