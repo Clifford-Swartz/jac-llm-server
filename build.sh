@@ -44,17 +44,23 @@ cp ../pmem/include/backend.h src/pmem_backend.h
 cp ../pmem/include/clockpro.h src/pmem_clockpro.h
 cp ../pmem/include/platform.h src/pmem_platform.h
 
+# Detect platform
+PLATFORM="unknown"
+case "$(uname -s)" in
+    Darwin)  PLATFORM="macos" ;;
+    Linux)   PLATFORM="linux" ;;
+    MINGW*|MSYS*) PLATFORM="windows" ;;
+esac
+[ "$OS" = "Windows_NT" ] && PLATFORM="windows"
+
 # Platform-specific frontend
-if [ "$(uname -s)" = "Darwin" ]; then
+if [ "$PLATFORM" = "macos" ]; then
     cp ../pmem/src/mach_frontend.c src/
     cp ../pmem/include/mach_frontend.h src/
-elif [ "$(uname -s)" = "Linux" ]; then
+elif [ "$PLATFORM" = "linux" ]; then
     cp ../pmem/src/uffd_frontend.c src/
     cp ../pmem/include/uffd_frontend.h src/
-fi
-
-# Windows SEH frontend (always copy header for cross-ref)
-if [ "$(uname -s)" = "MINGW"* ] || [ "$(uname -s)" = "MSYS"* ] || [ "$OS" = "Windows_NT" ]; then
+elif [ "$PLATFORM" = "windows" ]; then
     cp ../pmem/src/seh_frontend.c src/ 2>/dev/null || true
     cp ../pmem/include/seh_frontend.h src/ 2>/dev/null || true
 fi
@@ -72,10 +78,12 @@ PMEM_FILES="pmem_mmap.c pmem_mmap.h file_backend.c clockpro.c
     pmem_backend.h pmem_clockpro.h pmem_platform.h"
 
 # Add platform-specific files
-if [ "$(uname -s)" = "Darwin" ]; then
+if [ "$PLATFORM" = "macos" ]; then
     PMEM_FILES="$PMEM_FILES mach_frontend.c mach_frontend.h"
-elif [ "$(uname -s)" = "Linux" ]; then
+elif [ "$PLATFORM" = "linux" ]; then
     PMEM_FILES="$PMEM_FILES uffd_frontend.c uffd_frontend.h"
+elif [ "$PLATFORM" = "windows" ]; then
+    PMEM_FILES="$PMEM_FILES seh_frontend.c seh_frontend.h"
 fi
 
 for f in $PMEM_FILES; do
@@ -124,12 +132,15 @@ if ! grep -q "pmem_mmap.c" src/CMakeLists.txt; then
     tq_backend.c' src/CMakeLists.txt
 
     # Platform-specific frontend
-    if [ "$(uname -s)" = "Darwin" ]; then
+    if [ "$PLATFORM" = "macos" ]; then
         sed -i.bak '/pmem_mmap.c/a\
     mach_frontend.c' src/CMakeLists.txt
-    elif [ "$(uname -s)" = "Linux" ]; then
+    elif [ "$PLATFORM" = "linux" ]; then
         sed -i.bak '/pmem_mmap.c/a\
     uffd_frontend.c' src/CMakeLists.txt
+    elif [ "$PLATFORM" = "windows" ]; then
+        sed -i.bak '/pmem_mmap.c/a\
+    seh_frontend.c' src/CMakeLists.txt
     fi
 
     rm -f src/CMakeLists.txt.bak
@@ -140,7 +151,7 @@ fi
 mkdir -p build && cd build
 
 CMAKE_EXTRA=""
-if [ "$(uname -s)" = "Darwin" ]; then
+if [ "$PLATFORM" = "macos" ]; then
     CMAKE_EXTRA="-DGGML_METAL=ON -DGGML_ACCELERATE=ON"
 fi
 
