@@ -156,6 +156,10 @@ mkdir -p build && cd build
 CMAKE_EXTRA=""
 if [ "$PLATFORM" = "macos" ]; then
     CMAKE_EXTRA="-DGGML_METAL=ON -DGGML_ACCELERATE=ON"
+    # Cross-compile for Intel Macs from ARM64 runner
+    if [ -n "$CROSS_ARCH" ]; then
+        CMAKE_EXTRA="-DGGML_METAL=ON -DGGML_ACCELERATE=ON -DCMAKE_OSX_ARCHITECTURES=${CROSS_ARCH}"
+    fi
 fi
 
 # Add pmem defines to the top-level CMakeLists.txt so they work on all platforms
