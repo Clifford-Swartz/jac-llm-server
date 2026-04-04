@@ -27,6 +27,8 @@ cp ../turboquant.h ../turboquant.c ggml/src/
 
 # Copy ALL pmem source files into llama.cpp's src/ directory
 # This way they get compiled as part of libllama — no separate library needed
+
+# Core files (always needed)
 cp ../pmem/src/pmem_mmap.c ../pmem/src/pmem_mmap.h src/
 cp ../pmem/src/file_backend.c src/
 cp ../pmem/src/clockpro.c src/
@@ -37,6 +39,11 @@ cp ../pmem/cache.c ../pmem/cache.h src/
 cp ../pmem/tinylfu.c ../pmem/tinylfu.h src/
 cp ../pmem/types.h src/pmem_types.h
 
+# Include headers (renamed to avoid conflicts)
+cp ../pmem/include/backend.h src/pmem_backend.h
+cp ../pmem/include/clockpro.h src/pmem_clockpro.h
+cp ../pmem/include/platform.h src/pmem_platform.h
+
 # Platform-specific frontend
 if [ "$(uname -s)" = "Darwin" ]; then
     cp ../pmem/src/mach_frontend.c src/
@@ -46,13 +53,66 @@ elif [ "$(uname -s)" = "Linux" ]; then
     cp ../pmem/include/uffd_frontend.h src/
 fi
 
-# Copy include headers
-cp ../pmem/include/backend.h src/pmem_backend.h
-cp ../pmem/include/clockpro.h src/pmem_clockpro.h
-cp ../pmem/include/platform.h src/pmem_platform.h
+# Windows SEH frontend (always copy header for cross-ref)
+if [ "$(uname -s)" = "MINGW"* ] || [ "$(uname -s)" = "MSYS"* ] || [ "$OS" = "Windows_NT" ]; then
+    cp ../pmem/src/seh_frontend.c src/ 2>/dev/null || true
+    cp ../pmem/include/seh_frontend.h src/ 2>/dev/null || true
+fi
 
-# Add pmem sources to llama's CMakeLists.txt
-# Find the line with "llama-mmap.cpp" and add pmem sources after it
+# ── Step 3: Fix ALL include paths in pmem files ─────────────────────────────
+# pmem files use relative paths like "../cache.h", "../types.h", "../include/..."
+# Since everything is now flat in src/, fix all of them at once.
+
+cd src
+
+# Fix every .c and .h file that came from pmem
+PMEM_FILES="pmem_mmap.c pmem_mmap.h file_backend.c clockpro.c
+    turboquant.c turboquant.h tq_tier.c tq_tier.h tq_backend.c tq_backend.h
+    cache.c cache.h tinylfu.c tinylfu.h pmem_types.h
+    pmem_backend.h pmem_clockpro.h pmem_platform.h"
+
+# Add platform-specific files
+if [ "$(uname -s)" = "Darwin" ]; then
+    PMEM_FILES="$PMEM_FILES mach_frontend.c mach_frontend.h"
+elif [ "$(uname -s)" = "Linux" ]; then
+    PMEM_FILES="$PMEM_FILES uffd_frontend.c uffd_frontend.h"
+fi
+
+for f in $PMEM_FILES; do
+    if [ -f "$f" ]; then
+        # ../types.h → pmem_types.h
+        sed -i.bak 's|"../types\.h"|"pmem_types.h"|g' "$f"
+        # "types.h" → "pmem_types.h" (used by tinylfu.h, etc.)
+        sed -i.bak 's|"types\.h"|"pmem_types.h"|g' "$f"
+        # ../cache.h → cache.h
+        sed -i.bak 's|"\.\./cache\.h"|"cache.h"|g' "$f"
+        # ../tinylfu.h → tinylfu.h
+        sed -i.bak 's|"\.\./tinylfu\.h"|"tinylfu.h"|g' "$f"
+        # ../include/backend.h → pmem_backend.h
+        sed -i.bak 's|"\.\./include/backend\.h"|"pmem_backend.h"|g' "$f"
+        sed -i.bak 's|"include/backend\.h"|"pmem_backend.h"|g' "$f"
+        # ../include/clockpro.h → pmem_clockpro.h
+        sed -i.bak 's|"\.\./include/clockpro\.h"|"pmem_clockpro.h"|g' "$f"
+        sed -i.bak 's|"include/clockpro\.h"|"pmem_clockpro.h"|g' "$f"
+        # ../include/platform.h → pmem_platform.h
+        sed -i.bak 's|"\.\./include/platform\.h"|"pmem_platform.h"|g' "$f"
+        sed -i.bak 's|"include/platform\.h"|"pmem_platform.h"|g' "$f"
+        # ../include/mach_frontend.h → mach_frontend.h
+        sed -i.bak 's|"\.\./include/mach_frontend\.h"|"mach_frontend.h"|g' "$f"
+        # ../include/uffd_frontend.h → uffd_frontend.h
+        sed -i.bak 's|"\.\./include/uffd_frontend\.h"|"uffd_frontend.h"|g' "$f"
+        # ../include/seh_frontend.h → seh_frontend.h
+        sed -i.bak 's|"\.\./include/seh_frontend\.h"|"seh_frontend.h"|g' "$f"
+        # ../include/nbd_frontend.h → nbd_frontend.h (not used but be safe)
+        sed -i.bak 's|"\.\./include/nbd_frontend\.h"|"nbd_frontend.h"|g' "$f"
+        rm -f "$f.bak"
+    fi
+done
+
+cd ..
+
+# ── Step 4: Add pmem sources to CMakeLists.txt ──────────────────────────────
+
 if ! grep -q "pmem_mmap.c" src/CMakeLists.txt; then
     sed -i.bak '/llama-mmap.cpp/a\
     pmem_mmap.c\
@@ -71,31 +131,11 @@ if ! grep -q "pmem_mmap.c" src/CMakeLists.txt; then
         sed -i.bak '/pmem_mmap.c/a\
     uffd_frontend.c' src/CMakeLists.txt
     fi
+
+    rm -f src/CMakeLists.txt.bak
 fi
 
-# ── Step 3: Fix include paths in pmem files ──────────────────────────────────
-# pmem files reference "../cache.h", "../types.h" etc — fix to local paths
-cd src
-for f in pmem_mmap.c file_backend.c clockpro.c tq_tier.c tq_backend.c cache.c; do
-    if [ -f "$f" ]; then
-        sed -i.bak 's|"../cache.h"|"cache.h"|g' "$f"
-        sed -i.bak 's|"../types.h"|"pmem_types.h"|g' "$f"
-        sed -i.bak 's|"../tinylfu.h"|"tinylfu.h"|g' "$f"
-        sed -i.bak 's|"../include/backend.h"|"pmem_backend.h"|g' "$f"
-        sed -i.bak 's|"../include/clockpro.h"|"pmem_clockpro.h"|g' "$f"
-        sed -i.bak 's|"../include/mach_frontend.h"|"mach_frontend.h"|g' "$f"
-        sed -i.bak 's|"../include/seh_frontend.h"|"seh_frontend.h"|g' "$f"
-        sed -i.bak 's|"../include/uffd_frontend.h"|"uffd_frontend.h"|g' "$f"
-        sed -i.bak 's|"../include/platform.h"|"pmem_platform.h"|g' "$f"
-        rm -f "$f.bak"
-    fi
-done
-# Fix cache.h which includes types.h
-sed -i.bak 's|"types.h"|"pmem_types.h"|g' cache.h && rm -f cache.h.bak
-sed -i.bak 's|"include/clockpro.h"|"pmem_clockpro.h"|g' cache.h && rm -f cache.h.bak
-cd ..
-
-# ── Step 4: Build ────────────────────────────────────────────────────────────
+# ── Step 5: Build ────────────────────────────────────────────────────────────
 
 mkdir -p build && cd build
 
