@@ -6,7 +6,22 @@ LLAMA_CPP_VERSION="9f102a1"  # pin to our tested commit
 echo "=== JAC LLM Server Build ==="
 echo "Platform: $(uname -s) $(uname -m)"
 
-# Clone llama.cpp at pinned version
+NPROC=$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)
+
+# ── Step 1: Build pmem-tier static library ────────────────────────────────────
+
+echo "--- Building pmem-tier ---"
+mkdir -p pmem/build
+cd pmem/build
+cmake .. -DCMAKE_BUILD_TYPE=Release
+cmake --build . -j${NPROC}
+PMEM_LIB=$(pwd)/libpmem-tier.a
+PMEM_INCLUDE=$(cd .. && pwd)
+cd ../..
+echo "pmem-tier built: ${PMEM_LIB}"
+
+# ── Step 2: Clone llama.cpp at pinned version ────────────────────────────────
+
 if [ ! -d "llama.cpp" ]; then
     git clone https://github.com/ggml-org/llama.cpp.git
     cd llama.cpp
@@ -15,18 +30,32 @@ else
     cd llama.cpp
 fi
 
-# Apply JAC patches (pmem lazy loading, TurboQuant, etc.)
+# ── Step 3: Apply JAC patches (pmem lazy loading, TurboQuant, etc.) ───────────
+
 git apply ../jac-llm.patch --allow-empty 2>/dev/null || true
 
-# Copy TurboQuant source
+# Copy TurboQuant source into ggml (for ggml's type system)
 cp ../turboquant.h ../turboquant.c ggml/src/
 
-# Build
-mkdir -p build && cd build
-cmake .. -DCMAKE_BUILD_TYPE=Release -DGGML_METAL=ON -DGGML_ACCELERATE=ON 2>/dev/null || \
-cmake .. -DCMAKE_BUILD_TYPE=Release 2>/dev/null
+# ── Step 4: Build llama.cpp linked against pmem-tier ──────────────────────────
 
-cmake --build . --target llama-server -j$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)
+mkdir -p build && cd build
+
+# Platform-specific cmake flags
+CMAKE_EXTRA=""
+if [ "$(uname -s)" = "Darwin" ]; then
+    CMAKE_EXTRA="-DGGML_METAL=ON -DGGML_ACCELERATE=ON"
+fi
+
+cmake .. \
+    -DCMAKE_BUILD_TYPE=Release \
+    ${CMAKE_EXTRA} \
+    -DCMAKE_C_FLAGS="-DPMEM_TIER_MMAP -DPMEM_THREAD_SAFE -I${PMEM_INCLUDE} -I${PMEM_INCLUDE}/include -I${PMEM_INCLUDE}/src" \
+    -DCMAKE_CXX_FLAGS="-DPMEM_TIER_MMAP -DPMEM_THREAD_SAFE -I${PMEM_INCLUDE} -I${PMEM_INCLUDE}/include -I${PMEM_INCLUDE}/src" \
+    -DCMAKE_EXE_LINKER_FLAGS="${PMEM_LIB}" \
+    2>/dev/null
+
+cmake --build . --target llama-server -j${NPROC}
 
 echo "=== Build complete ==="
 ls -lh bin/llama-server*
