@@ -121,29 +121,32 @@ cd ..
 
 # ── Step 4: Add pmem sources to CMakeLists.txt ──────────────────────────────
 
-if ! grep -q "pmem_mmap.c" src/CMakeLists.txt; then
-    sed -i.bak '/llama-mmap.cpp/a\
-    pmem_mmap.c\
-    file_backend.c\
-    clockpro.c\
-    cache.c\
-    tinylfu.c\
-    tq_tier.c\
-    tq_backend.c' src/CMakeLists.txt
+# Convert CRLF to LF first (Windows git checkout uses CRLF, breaks sed patterns)
+if [ "$PLATFORM" = "windows" ]; then
+    tr -d '\r' < src/CMakeLists.txt > src/CMakeLists.txt.tmp && mv src/CMakeLists.txt.tmp src/CMakeLists.txt
+fi
 
-    # Platform-specific frontend
+if ! grep -q "pmem_mmap.c" src/CMakeLists.txt; then
+    # Build list of pmem sources to inject
+    PMEM_SOURCES="turboquant.c tq_backend.c tq_tier.c tinylfu.c cache.c clockpro.c file_backend.c pmem_mmap.c"
+
     if [ "$PLATFORM" = "macos" ]; then
-        sed -i.bak '/pmem_mmap.c/a\
-    mach_frontend.c' src/CMakeLists.txt
+        PMEM_SOURCES="mach_frontend.c $PMEM_SOURCES"
     elif [ "$PLATFORM" = "linux" ]; then
-        sed -i.bak '/pmem_mmap.c/a\
-    uffd_frontend.c' src/CMakeLists.txt
+        PMEM_SOURCES="uffd_frontend.c $PMEM_SOURCES"
     elif [ "$PLATFORM" = "windows" ]; then
-        sed -i.bak '/pmem_mmap.c/a\
-    seh_frontend.c' src/CMakeLists.txt
+        PMEM_SOURCES="seh_frontend.c $PMEM_SOURCES"
     fi
 
-    rm -f src/CMakeLists.txt.bak
+    # Insert each source after llama-mmap.cpp (reverse order so they end up correct)
+    for src in $PMEM_SOURCES; do
+        sed -i.bak "/llama-mmap/a\\
+    ${src}" src/CMakeLists.txt
+        rm -f src/CMakeLists.txt.bak
+    done
+
+    echo "=== CMakeLists.txt pmem entries ==="
+    grep -A20 "llama-mmap" src/CMakeLists.txt | head -25
 fi
 
 # ── Step 5: Build ────────────────────────────────────────────────────────────
@@ -155,13 +158,27 @@ if [ "$PLATFORM" = "macos" ]; then
     CMAKE_EXTRA="-DGGML_METAL=ON -DGGML_ACCELERATE=ON"
 fi
 
+# Use /D on MSVC, -D on GCC/Clang
+if [ "$PLATFORM" = "windows" ]; then
+    PMEM_C_FLAGS="/DPMEM_TIER_MMAP /DPMEM_THREAD_SAFE"
+    PMEM_CXX_FLAGS="/DPMEM_TIER_MMAP /DPMEM_THREAD_SAFE"
+else
+    PMEM_C_FLAGS="-DPMEM_TIER_MMAP -DPMEM_THREAD_SAFE"
+    PMEM_CXX_FLAGS="-DPMEM_TIER_MMAP -DPMEM_THREAD_SAFE"
+fi
+
 cmake .. \
     -DCMAKE_BUILD_TYPE=Release \
     ${CMAKE_EXTRA} \
-    -DCMAKE_C_FLAGS="-DPMEM_TIER_MMAP -DPMEM_THREAD_SAFE" \
-    -DCMAKE_CXX_FLAGS="-DPMEM_TIER_MMAP -DPMEM_THREAD_SAFE"
+    -DCMAKE_C_FLAGS="${PMEM_C_FLAGS}" \
+    -DCMAKE_CXX_FLAGS="${PMEM_CXX_FLAGS}"
 
-cmake --build . --target llama-server -j${NPROC}
+if [ "$PLATFORM" = "windows" ]; then
+    cmake --build . --target llama-server --config Release -j${NPROC}
+else
+    cmake --build . --target llama-server -j${NPROC}
+fi
 
 echo "=== Build complete ==="
-ls -lh bin/llama-server*
+ls -lh bin/llama-server* 2>/dev/null || ls -lh bin/Release/llama-server* 2>/dev/null || echo "Checking build output..."
+find bin/ -name "llama-server*" -type f 2>/dev/null
