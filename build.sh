@@ -163,6 +163,9 @@ if [ "$PLATFORM" = "macos" ]; then
         CMAKE_EXTRA="$CMAKE_EXTRA -DGGML_NATIVE=OFF"
         CMAKE_EXTRA="$CMAKE_EXTRA -DGGML_CPU_ARM_ARCH="
         CMAKE_EXTRA="$CMAKE_EXTRA -DLLAMA_CURL=OFF"
+        CMAKE_EXTRA="$CMAKE_EXTRA -DLLAMA_SERVER_SSL=OFF"
+        # Prevent OpenSSL arch mismatch — brew only has ARM64 OpenSSL on this runner
+        export OPENSSL_ROOT_DIR=/dev/null
     fi
 fi
 
