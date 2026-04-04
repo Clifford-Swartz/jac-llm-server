@@ -9,6 +9,7 @@
  */
 
 #include "turboquant.h"
+#define _USE_MATH_DEFINES  /* M_PI on MSVC */
 #include <math.h>
 #include <string.h>
 #include <stdlib.h>
