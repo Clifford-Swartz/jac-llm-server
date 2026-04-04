@@ -25,12 +25,12 @@ jobs:
           path: llama-server-macos-arm64.tar.gz
 
   build-macos-x64:
-    runs-on: macos-13
+    runs-on: macos-14
     name: Build (macOS x64)
     steps:
       - uses: actions/checkout@v4
       - name: Build llama-server with pmem
-        run: bash build.sh
+        run: CROSS_ARCH=x86_64 bash build.sh
       - name: Package
         run: |
           mkdir -p dist
