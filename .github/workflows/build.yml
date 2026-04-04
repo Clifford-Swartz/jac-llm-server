@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 jobs:
-  build-macos:
+  build-macos-arm64:
     runs-on: macos-14
     name: Build (macOS ARM64)
     steps:
@@ -23,6 +23,24 @@ jobs:
         with:
           name: llama-server-macos-arm64
           path: llama-server-macos-arm64.tar.gz
+
+  build-macos-x64:
+    runs-on: macos-13
+    name: Build (macOS x64)
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build llama-server with pmem
+        run: bash build.sh
+      - name: Package
+        run: |
+          mkdir -p dist
+          cp llama.cpp/build/bin/llama-server dist/llama-server-macos-x64
+          chmod +x dist/llama-server-macos-x64
+          tar -czf llama-server-macos-x64.tar.gz -C dist llama-server-macos-x64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: llama-server-macos-x64
+          path: llama-server-macos-x64.tar.gz
 
   build-linux:
     runs-on: ubuntu-22.04
@@ -62,7 +80,7 @@ jobs:
           path: llama-server-windows-x64.zip
 
   release:
-    needs: [build-macos, build-linux, build-windows]
+    needs: [build-macos-arm64, build-macos-x64, build-linux, build-windows]
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
     permissions:
@@ -74,5 +92,6 @@ jobs:
         with:
           files: |
             llama-server-macos-arm64/*.tar.gz
+            llama-server-macos-x64/*.tar.gz
             llama-server-linux-x64/*.tar.gz
             llama-server-windows-x64/*.zip
