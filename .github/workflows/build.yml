@@ -1,0 +1,108 @@
+name: Build JAC LLM Server
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - os: macos-14
+            name: macos-arm64
+            artifact: llama-server-macos-arm64
+          - os: macos-13
+            name: macos-x64
+            artifact: llama-server-macos-x64
+          - os: ubuntu-22.04
+            name: linux-x64
+            artifact: llama-server-linux-x64
+          - os: windows-2022
+            name: windows-x64
+            artifact: llama-server-windows-x64
+
+    runs-on: ${{ matrix.os }}
+    name: Build (${{ matrix.name }})
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Clone llama.cpp
+        run: |
+          git clone https://github.com/ggml-org/llama.cpp.git
+          cd llama.cpp
+          git checkout 9f102a1
+
+      - name: Apply JAC patches
+        run: |
+          cd llama.cpp
+          git apply ../jac-llm.patch || true
+          cp ../turboquant.h ../turboquant.c ggml/src/
+
+      - name: Build (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          cd llama.cpp
+          mkdir -p build && cd build
+          cmake .. -DCMAKE_BUILD_TYPE=Release -DGGML_METAL=ON -DGGML_ACCELERATE=ON
+          cmake --build . --target llama-server -j$(sysctl -n hw.ncpu)
+
+      - name: Build (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          cd llama.cpp
+          mkdir -p build && cd build
+          cmake .. -DCMAKE_BUILD_TYPE=Release
+          cmake --build . --target llama-server -j$(nproc)
+
+      - name: Build (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          cd llama.cpp
+          mkdir build
+          cd build
+          cmake .. -DCMAKE_BUILD_TYPE=Release
+          cmake --build . --config Release --target llama-server -j $env:NUMBER_OF_PROCESSORS
+
+      - name: Package (Unix)
+        if: runner.os != 'Windows'
+        run: |
+          mkdir -p dist
+          cp llama.cpp/build/bin/llama-server dist/${{ matrix.artifact }}
+          chmod +x dist/${{ matrix.artifact }}
+          tar -czf ${{ matrix.artifact }}.tar.gz -C dist ${{ matrix.artifact }}
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          mkdir dist
+          copy llama.cpp\build\bin\Release\llama-server.exe dist\${{ matrix.artifact }}.exe
+          Compress-Archive -Path dist\${{ matrix.artifact }}.exe -DestinationPath ${{ matrix.artifact }}.zip
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.artifact }}.*
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+
+      - name: Create Release
+        uses: softprops/action-gh-release@v1
+        with:
+          files: |
+            llama-server-macos-arm64/*.tar.gz
+            llama-server-macos-x64/*.tar.gz
+            llama-server-linux-x64/*.tar.gz
+            llama-server-windows-x64/*.zip
