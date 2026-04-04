@@ -158,20 +158,15 @@ if [ "$PLATFORM" = "macos" ]; then
     CMAKE_EXTRA="-DGGML_METAL=ON -DGGML_ACCELERATE=ON"
 fi
 
-# Use /D on MSVC, -D on GCC/Clang
-if [ "$PLATFORM" = "windows" ]; then
-    PMEM_C_FLAGS="/DPMEM_TIER_MMAP /DPMEM_THREAD_SAFE"
-    PMEM_CXX_FLAGS="/DPMEM_TIER_MMAP /DPMEM_THREAD_SAFE"
-else
-    PMEM_C_FLAGS="-DPMEM_TIER_MMAP -DPMEM_THREAD_SAFE"
-    PMEM_CXX_FLAGS="-DPMEM_TIER_MMAP -DPMEM_THREAD_SAFE"
+# Add pmem defines to the top-level CMakeLists.txt so they work on all platforms
+# This avoids MSYS path translation mangling /D flags on Windows
+if ! grep -q "PMEM_TIER_MMAP" ../CMakeLists.txt; then
+    echo 'add_compile_definitions(PMEM_TIER_MMAP PMEM_THREAD_SAFE)' >> ../CMakeLists.txt
 fi
 
 cmake .. \
     -DCMAKE_BUILD_TYPE=Release \
-    ${CMAKE_EXTRA} \
-    -DCMAKE_C_FLAGS="${PMEM_C_FLAGS}" \
-    -DCMAKE_CXX_FLAGS="${PMEM_CXX_FLAGS}"
+    ${CMAKE_EXTRA}
 
 if [ "$PLATFORM" = "windows" ]; then
     cmake --build . --target llama-server --config Release -j${NPROC}
