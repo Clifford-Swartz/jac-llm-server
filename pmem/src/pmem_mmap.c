@@ -20,6 +20,7 @@
 #include "../include/backend.h"
 #include "../include/seh_frontend.h"
 #include "pmem_mmap.h"
+#include "tq_backend.h"
 
 #define PMEM_DEFAULT_CACHE_MB  512
 #define PMEM_MAX_REGIONS       16
@@ -28,6 +29,7 @@
 typedef struct {
     file_backend_t  *fb;
     cache_manager_t *cm;
+    tq_backend_t    *tqb;
     void            *region;
     void            *dram_buffer;
     uint64_t         file_size;
@@ -97,10 +99,33 @@ void *pmem_mmap_create(const char *path, uint64_t file_size, uint32_t cache_mb) 
     cfg.total_size_bytes = file_size;
     cfg.page_size        = 4096;
     cfg.page_shift       = 12;
-    cfg.backend          = file_backend_ops(fb);
     cfg.dram_buffer      = dram_buffer;
     cfg.enable_prefetch  = true;
     cfg.enable_tinylfu   = true;
+
+    /* TurboQuant KV cache compression — set PMEM_TURBOQUANT=1 to enable. */
+    tq_backend_t *tqb = NULL;
+    {
+        const char *tq_env = getenv("PMEM_TURBOQUANT");
+        if (tq_env && atoi(tq_env) > 0) {
+            tq_tier_config_t tq_cfg = {
+                .bits = 4, .head_dim = 128, .seed = 42,
+                .compress_dram = 1, .dram_bits = 4,
+                .nand_bits = (atoi(tq_env) == 3) ? 3 : 4,
+            };
+            backend_ops_t raw_ops = file_backend_ops(fb);
+            tqb = tq_backend_create(&raw_ops, &tq_cfg, cfg.page_size);
+            if (tqb) {
+                cfg.backend = tq_backend_ops(tqb);
+                fprintf(stderr, "[pmem_mmap] TurboQuant ON (DRAM=%d-bit, NAND=%d-bit)\n",
+                        tq_cfg.dram_bits, tq_cfg.nand_bits);
+            } else {
+                cfg.backend = file_backend_ops(fb);
+            }
+        } else {
+            cfg.backend = file_backend_ops(fb);
+        }
+    }
 
     cache_manager_t *cm = cache_create(&cfg);
     if (!cm) {
@@ -124,6 +149,7 @@ void *pmem_mmap_create(const char *path, uint64_t file_size, uint32_t cache_mb) 
     pmem_instance_t *inst = &g_pmem_mmap.instances[g_pmem_mmap.n_instances];
     inst->fb          = fb;
     inst->cm          = cm;
+    inst->tqb         = tqb;
     inst->region      = region;
     inst->dram_buffer = dram_buffer;
     inst->file_size   = file_size;
