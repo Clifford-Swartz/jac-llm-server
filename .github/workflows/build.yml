@@ -2,132 +2,77 @@ name: Build JAC LLM Server
 
 on:
   push:
-    branches: [main]
-  pull_request:
-    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
 
 jobs:
   build-macos:
-    runs-on: macos-14  # Apple Silicon
+    runs-on: macos-14
+    name: Build (macOS ARM64)
     steps:
       - uses: actions/checkout@v4
-
-      - name: Build pmem-tier
-        run: |
-          mkdir -p pmem/build
-          cd pmem/build
-          cmake .. -DCMAKE_BUILD_TYPE=Release
-          cmake --build . -j$(sysctl -n hw.ncpu)
-
-      - name: Clone and patch llama.cpp
-        run: |
-          git clone https://github.com/ggml-org/llama.cpp.git
-          cd llama.cpp
-          git checkout 9f102a1
-          git apply ../jac-llm.patch --allow-empty || true
-          cp ../turboquant.h ../turboquant.c ggml/src/
-
       - name: Build llama-server with pmem
+        run: bash build.sh
+      - name: Package
         run: |
-          PMEM_LIB=$(pwd)/pmem/build/libpmem-tier.a
-          PMEM_INCLUDE=$(pwd)/pmem
-          cd llama.cpp
-          mkdir -p build && cd build
-          cmake .. \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DGGML_METAL=ON \
-            -DGGML_ACCELERATE=ON \
-            -DCMAKE_C_FLAGS="-DPMEM_TIER_MMAP -DPMEM_THREAD_SAFE -I${PMEM_INCLUDE} -I${PMEM_INCLUDE}/include -I${PMEM_INCLUDE}/src" \
-            -DCMAKE_CXX_FLAGS="-DPMEM_TIER_MMAP -DPMEM_THREAD_SAFE -I${PMEM_INCLUDE} -I${PMEM_INCLUDE}/include -I${PMEM_INCLUDE}/src" \
-            -DCMAKE_EXE_LINKER_FLAGS="${PMEM_LIB}"
-          cmake --build . --target llama-server -j$(sysctl -n hw.ncpu)
-
-      - name: Upload macOS binary
-        uses: actions/upload-artifact@v4
+          mkdir -p dist
+          cp llama.cpp/build/bin/llama-server dist/llama-server-macos-arm64
+          chmod +x dist/llama-server-macos-arm64
+          tar -czf llama-server-macos-arm64.tar.gz -C dist llama-server-macos-arm64
+      - uses: actions/upload-artifact@v4
         with:
           name: llama-server-macos-arm64
-          path: llama.cpp/build/bin/llama-server
+          path: llama-server-macos-arm64.tar.gz
 
   build-linux:
     runs-on: ubuntu-22.04
+    name: Build (Linux x64)
     steps:
       - uses: actions/checkout@v4
-
-      - name: Install dependencies
-        run: sudo apt-get update && sudo apt-get install -y cmake build-essential
-
-      - name: Build pmem-tier
-        run: |
-          mkdir -p pmem/build
-          cd pmem/build
-          cmake .. -DCMAKE_BUILD_TYPE=Release
-          cmake --build . -j$(nproc)
-
-      - name: Clone and patch llama.cpp
-        run: |
-          git clone https://github.com/ggml-org/llama.cpp.git
-          cd llama.cpp
-          git checkout 9f102a1
-          git apply ../jac-llm.patch --allow-empty || true
-          cp ../turboquant.h ../turboquant.c ggml/src/
-
       - name: Build llama-server with pmem
+        run: bash build.sh
+      - name: Package
         run: |
-          PMEM_LIB=$(pwd)/pmem/build/libpmem-tier.a
-          PMEM_INCLUDE=$(pwd)/pmem
-          cd llama.cpp
-          mkdir -p build && cd build
-          cmake .. \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_C_FLAGS="-DPMEM_TIER_MMAP -DPMEM_THREAD_SAFE -I${PMEM_INCLUDE} -I${PMEM_INCLUDE}/include -I${PMEM_INCLUDE}/src" \
-            -DCMAKE_CXX_FLAGS="-DPMEM_TIER_MMAP -DPMEM_THREAD_SAFE -I${PMEM_INCLUDE} -I${PMEM_INCLUDE}/include -I${PMEM_INCLUDE}/src" \
-            -DCMAKE_EXE_LINKER_FLAGS="${PMEM_LIB} -lpthread -lm -lrt"
-          cmake --build . --target llama-server -j$(nproc)
-
-      - name: Upload Linux binary
-        uses: actions/upload-artifact@v4
+          mkdir -p dist
+          cp llama.cpp/build/bin/llama-server dist/llama-server-linux-x64
+          chmod +x dist/llama-server-linux-x64
+          tar -czf llama-server-linux-x64.tar.gz -C dist llama-server-linux-x64
+      - uses: actions/upload-artifact@v4
         with:
           name: llama-server-linux-x64
-          path: llama.cpp/build/bin/llama-server
+          path: llama-server-linux-x64.tar.gz
 
   build-windows:
     runs-on: windows-2022
+    name: Build (Windows x64)
     steps:
       - uses: actions/checkout@v4
-
-      - name: Build pmem-tier
-        shell: bash
-        run: |
-          mkdir -p pmem/build
-          cd pmem/build
-          cmake .. -DCMAKE_BUILD_TYPE=Release
-          cmake --build . --config Release
-
-      - name: Clone and patch llama.cpp
-        shell: bash
-        run: |
-          git clone https://github.com/ggml-org/llama.cpp.git
-          cd llama.cpp
-          git checkout 9f102a1
-          git apply ../jac-llm.patch --allow-empty || true
-          cp ../turboquant.h ../turboquant.c ggml/src/
-
       - name: Build llama-server with pmem
         shell: bash
+        run: bash build.sh
+      - name: Package
+        shell: pwsh
         run: |
-          PMEM_LIB=$(cygpath -w "$(pwd)/pmem/build/Release/pmem-tier.lib")
-          PMEM_INCLUDE=$(cygpath -w "$(pwd)/pmem")
-          cd llama.cpp
-          mkdir -p build && cd build
-          cmake .. \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_C_FLAGS="/DPMEM_TIER_MMAP /DPMEM_THREAD_SAFE /I\"${PMEM_INCLUDE}\" /I\"${PMEM_INCLUDE}\\include\" /I\"${PMEM_INCLUDE}\\src\"" \
-            -DCMAKE_CXX_FLAGS="/DPMEM_TIER_MMAP /DPMEM_THREAD_SAFE /I\"${PMEM_INCLUDE}\" /I\"${PMEM_INCLUDE}\\include\" /I\"${PMEM_INCLUDE}\\src\"" \
-            -DCMAKE_EXE_LINKER_FLAGS="\"${PMEM_LIB}\""
-          cmake --build . --target llama-server --config Release
-
-      - name: Upload Windows binary
-        uses: actions/upload-artifact@v4
+          mkdir dist
+          copy llama.cpp\build\bin\Release\llama-server.exe dist\llama-server-windows-x64.exe
+          Compress-Archive -Path dist\llama-server-windows-x64.exe -DestinationPath llama-server-windows-x64.zip
+      - uses: actions/upload-artifact@v4
         with:
           name: llama-server-windows-x64
-          path: llama.cpp/build/bin/Release/llama-server.exe
+          path: llama-server-windows-x64.zip
+
+  release:
+    needs: [build-macos, build-linux, build-windows]
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+      - name: Create Release
+        uses: softprops/action-gh-release@v1
+        with:
+          files: |
+            llama-server-macos-arm64/*.tar.gz
+            llama-server-linux-x64/*.tar.gz
+            llama-server-windows-x64/*.zip
