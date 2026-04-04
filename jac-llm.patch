@@ -252,21 +252,16 @@ diff --git a/ggml/src/ggml-quants.h b/ggml/src/ggml-quants.h
 index 00604f7..aa0d645 100644
 --- a/ggml/src/ggml-quants.h
 +++ b/ggml/src/ggml-quants.h
-@@ -34,6 +34,13 @@ GGML_API void quantize_row_q8_K_ref(const float * GGML_RESTRICT x, block_q8_K *
+@@ -34,6 +34,8 @@ GGML_API void quantize_row_q8_K_ref(const float * GGML_RESTRICT x, block_q8_K *
  GGML_API void quantize_row_tq1_0_ref(const float * GGML_RESTRICT x, block_tq1_0 * GGML_RESTRICT y, int64_t k);
  GGML_API void quantize_row_tq2_0_ref(const float * GGML_RESTRICT x, block_tq2_0 * GGML_RESTRICT y, int64_t k);
- 
+
 +GGML_API void quantize_row_tq4_ref(const float * GGML_RESTRICT x, block_tq4 * GGML_RESTRICT y, int64_t k);
-+
-+GGML_API void ggml_vec_dot_tq4_q8_0(int n, float * GGML_RESTRICT s, size_t bs,
-+                                     const void * GGML_RESTRICT vx, size_t bx,
-+                                     const void * GGML_RESTRICT vy, size_t by,
-+                                     int nrc);
 +
  GGML_API void quantize_row_iq3_xxs_ref(const float * GGML_RESTRICT x, block_iq3_xxs * GGML_RESTRICT y, int64_t k);
  GGML_API void quantize_row_iq4_nl_ref (const float * GGML_RESTRICT x, block_iq4_nl  * GGML_RESTRICT y, int64_t k);
  GGML_API void quantize_row_iq4_xs_ref (const float * GGML_RESTRICT x, block_iq4_xs  * GGML_RESTRICT y, int64_t k);
-@@ -61,6 +68,8 @@ GGML_API void dequantize_row_q8_K(const block_q8_K * GGML_RESTRICT x, float * GG
+@@ -61,6 +63,8 @@ GGML_API void dequantize_row_q8_K(const block_q8_K * GGML_RESTRICT x, float * GG
  GGML_API void dequantize_row_tq1_0(const block_tq1_0 * GGML_RESTRICT x, float * GGML_RESTRICT y, int64_t k);
  GGML_API void dequantize_row_tq2_0(const block_tq2_0 * GGML_RESTRICT x, float * GGML_RESTRICT y, int64_t k);
  
