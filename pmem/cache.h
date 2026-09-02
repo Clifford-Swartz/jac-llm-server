@@ -135,4 +135,11 @@ void cache_reset_stats(cache_manager_t *cm);
 /* Returns pointer into the DRAM buffer for a cached page (NULL in sim mode or on miss) */
 void *cache_get_page_ptr(cache_manager_t *cm, page_id_t page);
 
+/* jac-llm: admit a page whose data the caller already has in `src`.
+ * Allocates a cache slot, performs eviction if needed, and memcpy's `src`
+ * into the slot — skipping the per-page backend.read_page call. Used by
+ * the SEH fault handler to prewarm a 64 KB chunk after one bulk ReadFile.
+ * `src` must point to at least `cm->config.page_size` bytes. */
+void cache_admit_with_data(cache_manager_t *cm, page_id_t page, const void *src);
+
 #endif /* PMEM_TIER_CACHE_H */

@@ -287,6 +287,105 @@ static void prefetch_load(cache_manager_t *cm, page_id_t page) {
     cm->cached_pages++;
 }
 
+/* jac-llm: public sibling of prefetch_load() that takes pre-fetched data.
+ * Acquires the page_table + lru locks itself. Used by the SEH fault handler
+ * after a bulk ReadFile to admit each page of the chunk without doing a
+ * separate per-page backend read. Eviction happens normally so commit
+ * charge stays bounded. */
+void cache_admit_with_data(cache_manager_t *cm, page_id_t page, const void *src) {
+    if (!cm || !src) return;
+
+    PT_WRLOCK(cm);
+    LRU_LOCK(cm);
+
+    page_bucket_t *b = hash_lookup(cm, page);
+    if (b && b->entry.location == PAGE_LOC_DRAM) {
+        /* Already cached — refresh LRU position and update slot data
+         * (cheap; data should already match unless caller has newer copy). */
+        if (cm->dram_buffer && b->entry.cache_slot != CACHE_SLOT_NONE) {
+            void *dst = (uint8_t *)cm->dram_buffer +
+                        (size_t)b->entry.cache_slot * cm->config.page_size;
+            memcpy(dst, src, cm->config.page_size);
+        }
+        lru_remove(cm, b);
+        lru_push_front(cm, b);
+        b->entry.last_access_tick = cm->tick;
+        LRU_UNLOCK(cm);
+        PT_WRUNLOCK(cm);
+        return;
+    }
+
+    /* Evict if cache is full — same logic as prefetch_load() above. */
+    if (cm->cached_pages >= cm->max_cached_pages) {
+        page_bucket_t *victim = cm->lru_tail;
+        if (!victim) {
+            LRU_UNLOCK(cm);
+            PT_WRUNLOCK(cm);
+            return;
+        }
+        if (victim->entry.dirty) {
+            if (cm->dram_buffer && cm->config.backend.write_page) {
+                void *vsrc = (uint8_t *)cm->dram_buffer +
+                             (size_t)victim->entry.cache_slot * cm->config.page_size;
+                cm->config.backend.write_page(cm->config.backend.ctx,
+                                              victim->entry.nand_lba, vsrc,
+                                              cm->config.page_size);
+            }
+            if (cm->config.enable_log_writes)
+                victim->entry.nand_lba = cm->log_write_pos;
+            cm->log_write_pos += cm->config.page_size;
+            STAT_INC(cm->stats.dirty_writebacks);
+            victim->entry.dirty = false;
+        }
+        if (cm->dram_buffer) {
+            cm->free_slots[cm->free_slot_top++] = victim->entry.cache_slot;
+            victim->entry.cache_slot = CACHE_SLOT_NONE;
+        }
+        lru_remove(cm, victim);
+        victim->entry.location = PAGE_LOC_NAND;
+        cm->cached_pages--;
+        STAT_INC(cm->stats.evictions);
+        if (cm->config.on_evict)
+            cm->config.on_evict(cm->config.evict_ctx, victim->entry.id);
+        ghost_add(cm, victim->entry.id);
+    }
+
+    if (!b) {
+        b = calloc(1, sizeof(page_bucket_t));
+        if (!b) {
+            LRU_UNLOCK(cm);
+            PT_WRUNLOCK(cm);
+            return;
+        }
+        b->entry.id = page;
+        b->entry.size_class = PAGE_SIZE_4K;
+        hash_insert(cm, b);
+    }
+
+    if (cm->dram_buffer) {
+        uint32_t slot = cm->free_slots[--cm->free_slot_top];
+        b->entry.cache_slot = slot;
+        b->entry.nand_lba   = page * cm->config.page_size;
+        void *dst = (uint8_t *)cm->dram_buffer +
+                    (size_t)slot * cm->config.page_size;
+        memcpy(dst, src, cm->config.page_size);
+    } else {
+        b->entry.cache_slot = CACHE_SLOT_NONE;
+    }
+
+    b->entry.location = PAGE_LOC_DRAM;
+    b->entry.access_count = 0;
+    b->entry.residency_count = 0;
+    b->entry.last_access_tick = cm->tick;
+    b->entry.dirty = false;
+    b->entry.prefetched = true;
+    lru_push_front(cm, b);
+    cm->cached_pages++;
+
+    LRU_UNLOCK(cm);
+    PT_WRUNLOCK(cm);
+}
+
 /* ============================================================
  * Eviction  (caller must hold page_table_lock WRITE + lru_lock)
  * ============================================================ */

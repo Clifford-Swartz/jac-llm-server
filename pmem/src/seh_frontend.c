@@ -20,7 +20,11 @@
 #endif
 #include <windows.h>
 #include <stdio.h>
+#include <stdlib.h>   /* getenv, atoi — without this, getenv is implicitly
+                       * declared int() and the returned pointer is truncated
+                       * to 32 bits on x64, causing a crash later. */
 #include <string.h>
+#include <malloc.h>   /* _aligned_malloc for the per-thread bulk buffer */
 
 #include "../cache.h"
 #include "../include/seh_frontend.h"
@@ -49,6 +53,43 @@ static struct {
 
 /* ---- VEH fault handler -------------------------------------------------- */
 
+/* jac-llm: chunk size for bulk fault reads. NVMe random 4K read maxes
+ * around 200 MB/s; 64 KB hits ~3 GB/s; 1 MB hits ~6 GB/s. Tunable via
+ * PMEM_FAULT_CHUNK_KB (default 64; max 1024).
+ *
+ * The bulk buffer is a PER-THREAD HEAP allocation reached through an
+ * 8-byte TLS *pointer* (t_bulk_buf), lazily allocated on first fault in
+ * each thread. This is the fix for the old crash: a `__declspec(thread)`
+ * static *array* placed the whole 1 MB in the .tls section, which the
+ * loader eagerly commits per thread and which broke thread/process
+ * creation mid-load. A TLS pointer costs 8 bytes; the backing store
+ * (up to 1 MB) lives on the heap, one allocation per worker thread. */
+#define SEH_BULK_BUF_MAX_BYTES (1024 * 1024)   /* upper bound = max chunk */
+static uint32_t s_fault_chunk_pages = 0;
+
+static uint32_t fault_chunk_pages(uint32_t page_size) {
+    if (s_fault_chunk_pages != 0) return s_fault_chunk_pages;
+    const char *env = getenv("PMEM_FAULT_CHUNK_KB");
+    uint32_t kb = env ? (uint32_t)atoi(env) : 64;
+    if (kb < 4)    kb = 4;
+    if (kb > 1024) kb = 1024;   /* 1 MB heap buffer per thread */
+    s_fault_chunk_pages = (kb * 1024u) / page_size;
+    if (s_fault_chunk_pages == 0) s_fault_chunk_pages = 1;
+    return s_fault_chunk_pages;
+}
+
+/* Per-thread bulk-read buffer: 8-byte TLS pointer + lazy heap alloc.
+ * Aligned to the page size so it also satisfies FILE_FLAG_NO_BUFFERING
+ * reads in the file backend. Never freed — one allocation per worker
+ * thread, reclaimed by the OS at process exit. */
+static __declspec(thread) uint8_t *t_bulk_buf = NULL;
+
+static uint8_t *get_bulk_buf(void) {
+    if (!t_bulk_buf)
+        t_bulk_buf = (uint8_t *)_aligned_malloc(SEH_BULK_BUF_MAX_BYTES, SEH_PAGE_SIZE);
+    return t_bulk_buf;
+}
+
 static LONG CALLBACK seh_veh_handler(EXCEPTION_POINTERS *ep) {
     /* Only handle access violations */
     if (ep->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION)
@@ -71,34 +112,69 @@ static LONG CALLBACK seh_veh_handler(EXCEPTION_POINTERS *ep) {
     }
     if (!r) return EXCEPTION_CONTINUE_SEARCH;  /* Not our region */
 
-    /* Calculate page-aligned address and page ID */
+    /* Calculate page-aligned address and page ID for the actual fault */
     ULONG_PTR region_start = (ULONG_PTR)r->region;
     ULONG_PTR page_start = fault_addr & ~((ULONG_PTR)r->page_size - 1);
     uint64_t  page_id    = (page_start - region_start) >> r->page_shift;
 
-    /* Commit the physical page (no-op if already committed) */
+    /* Commit just the faulting page — that's the only one we'll write to.
+     * The other pages in the chunk get cached (in cm->dram_buffer) and
+     * commit lazily when they fault later. Eviction in cache_manager will
+     * decommit committed SEH pages via seh_evict_callback as expected. */
     void *committed = VirtualAlloc((void *)page_start, r->page_size,
                                    MEM_COMMIT, PAGE_READWRITE);
     if (!committed) {
         fprintf(stderr, "[seh] VirtualAlloc(MEM_COMMIT) failed at %p: err=%lu\n",
                 (void *)page_start, (unsigned long)GetLastError());
-        return EXCEPTION_CONTINUE_SEARCH;  /* Let it crash */
+        return EXCEPTION_CONTINUE_SEARCH;
     }
 
-    /* Access the cache engine — this loads from backing store on miss */
     access_type_t type = is_write ? ACCESS_WRITE : ACCESS_READ;
-    cache_access(r->cm, page_id, type);
 
-    /* Copy data from the DRAM cache buffer into the committed virtual page */
+    /* jac-llm: bulk-read fault clustering. One ReadFile of N pages, then
+     * admit each page to the cache. Subsequent faults within this chunk
+     * hit the cache without further disk I/O. */
+    uint32_t chunk_pages = fault_chunk_pages(r->page_size);
+    uint8_t *bulk_buf = (chunk_pages > 1 && r->cm->config.backend.read_page)
+                        ? get_bulk_buf() : NULL;
+    if (bulk_buf) {   /* NULL = single-page mode or OOM → fall through below */
+        uint64_t chunk_bytes = (uint64_t)chunk_pages * r->page_size;
+        ULONG_PTR fault_off  = fault_addr - region_start;
+        ULONG_PTR chunk_off  = fault_off & ~(ULONG_PTR)(chunk_bytes - 1);
+
+        /* Don't read past file end */
+        uint64_t this_chunk = chunk_bytes;
+        if (chunk_off + this_chunk > r->region_size)
+            this_chunk = r->region_size - chunk_off;
+        uint32_t this_pages = (uint32_t)(this_chunk / r->page_size);
+
+        int rc = r->cm->config.backend.read_page(
+            r->cm->config.backend.ctx,
+            (uint64_t)chunk_off, bulk_buf, (uint32_t)this_chunk);
+
+        if (rc == 0 || rc == -1) {
+            /* fb_read_page returns -1 on short read at EOF but still
+             * fills + zero-pads — its data is usable either way. Admit
+             * each page in the chunk so future faults hit the cache. */
+            uint64_t chunk_start_page = chunk_off >> r->page_shift;
+            for (uint32_t i = 0; i < this_pages; i++) {
+                cache_admit_with_data(
+                    r->cm,
+                    chunk_start_page + i,
+                    bulk_buf + (size_t)i * r->page_size);
+            }
+        }
+    }
+
+    /* Either chunk admit happened (fault page now in cache) or we fell
+     * through. Standard cache_access for the faulting page, with the
+     * legacy single-page fallback if cache rejected the admission. */
+    cache_access(r->cm, page_id, type);
     void *cached = cache_get_page_ptr(r->cm, page_id);
     if (cached) {
         memcpy((void *)page_start, cached, r->page_size);
         _InterlockedIncrement64(&g_seh.hits);
     } else {
-        /* Page was rejected by TinyLFU or evicted before we could copy.
-         * We MUST still provide correct data — read directly from the
-         * backing store. Without this, the committed page would contain
-         * zeros and never fault again, corrupting model weights. */
         uint64_t offset = (uint64_t)page_id * r->page_size;
         if (r->cm->config.backend.read_page) {
             r->cm->config.backend.read_page(

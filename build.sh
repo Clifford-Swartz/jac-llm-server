@@ -20,7 +20,17 @@ fi
 
 # ── Step 2: Apply JAC patches ────────────────────────────────────────────────
 
-git apply ../jac-llm.patch --allow-empty 2>/dev/null || true
+# Strip CR from patch (Windows git autocrlf mangles it; git apply fails "corrupt patch")
+tr -d '\r' < ../jac-llm.patch > ../jac-llm.patch.lf && mv ../jac-llm.patch.lf ../jac-llm.patch
+
+# Apply patch; if already applied (rerun), skip. Detect via a sentinel symbol
+# (GGML_TYPE_TQ4 is added by the patch). Avoid `git apply --reverse --check`
+# because manual edits in working tree make reverse-check unreliable.
+if grep -q "GGML_TYPE_TQ4" ggml/include/ggml.h; then
+    echo "jac-llm.patch already applied (TQ4 symbol present), skipping"
+else
+    git apply ../jac-llm.patch
+fi
 
 # Copy TurboQuant into ggml (for ggml type system)
 cp ../turboquant.h ../turboquant.c ggml/src/
@@ -166,23 +176,36 @@ if [ "$PLATFORM" = "macos" ]; then
         CMAKE_EXTRA="$CMAKE_EXTRA -DLLAMA_SERVER_SSL=OFF"
         CMAKE_EXTRA="$CMAKE_EXTRA -DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=TRUE"
     fi
+elif [ "$PLATFORM" = "windows" ]; then
+    # jac-llm: Vulkan backend on Windows. Requires VULKAN_SDK env var pointing
+    # at LunarG's install (set by sdk installer system-wide). pmem-tier still
+    # hooks at the CPU mmap level; GPU just reads tensors via PCIe from the
+    # SEH region — no extra integration needed because that region is plain
+    # VirtualAlloc memory once committed.
+    CMAKE_EXTRA="-DGGML_VULKAN=ON"
 fi
 
-# Add pmem defines to the top-level CMakeLists.txt so they work on all platforms
-# This avoids MSYS path translation mangling /D flags on Windows
+# Add pmem defines to the top-level CMakeLists.txt so they work on all platforms.
+# This avoids MSYS path translation mangling /D flags on Windows.
+# IMPORTANT: must be BEFORE add_subdirectory(ggml/src) so the define propagates
+# to those targets. Inserting near top (before `if (MSVC)`) instead of appending.
 if ! grep -q "PMEM_TIER_MMAP" ../CMakeLists.txt; then
-    echo 'add_compile_definitions(PMEM_TIER_MMAP PMEM_THREAD_SAFE)' >> ../CMakeLists.txt
+    sed -i '/^if (MSVC)$/i add_compile_definitions(PMEM_TIER_MMAP PMEM_THREAD_SAFE)' ../CMakeLists.txt
+fi
+
+CMAKE_GEN=""
+if [ "$PLATFORM" = "windows" ]; then
+    # Use Ninja on Windows. MSBuild's GetOutOfDateItems chokes on long paths
+    # with spaces (TryCompile sub-builds for vulkan-shaders-gen exceed MAX_PATH).
+    CMAKE_GEN="-G Ninja"
 fi
 
 cmake .. \
     -DCMAKE_BUILD_TYPE=Release \
+    ${CMAKE_GEN} \
     ${CMAKE_EXTRA}
 
-if [ "$PLATFORM" = "windows" ]; then
-    cmake --build . --target llama-server --config Release -j${NPROC}
-else
-    cmake --build . --target llama-server -j${NPROC}
-fi
+cmake --build . --target llama-server -j${NPROC}
 
 echo "=== Build complete ==="
 ls -lh bin/llama-server* 2>/dev/null || ls -lh bin/Release/llama-server* 2>/dev/null || echo "Checking build output..."

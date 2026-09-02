@@ -214,6 +214,76 @@ void pmem_mmap_destroy(void) {
     printf("[pmem_mmap] Cleanup complete\n");
 }
 
+/* jac-llm: bulk prefetch on Windows.
+ * Mirrors the Apple pread-loop strategy: find the region, page-align the
+ * range, commit those pages (changing them from MEM_RESERVE | NOACCESS to
+ * MEM_COMMIT | READWRITE), then bulk ReadFile directly into them in 4 MB
+ * chunks. Subsequent access doesn't fault. Caller is responsible for
+ * passing only ranges that fit in physical RAM (e.g., shared tensors).
+ *
+ * Note: pages stay committed for the rest of the run. They bypass the
+ * cache_manager entirely, so cache stats won't reflect prefetched data.
+ * That matches the Apple behavior. */
+void pmem_mmap_prefetch(void *addr, uint64_t offset, uint64_t length) {
+    void *target = (char *)addr + offset;
+    for (int i = 0; i < g_pmem_mmap.n_instances; i++) {
+        pmem_instance_t *inst = &g_pmem_mmap.instances[i];
+        uint64_t start = (uint64_t)inst->region;
+        uint64_t end   = start + inst->file_size;
+        if ((uint64_t)target < start || (uint64_t)target >= end) continue;
+
+        const uint64_t page_size = 4096;
+        uint64_t region_off    = (uint64_t)target - start;
+        uint64_t aligned_start = (region_off / page_size) * page_size;
+        uint64_t aligned_end   = ((region_off + length + page_size - 1) / page_size) * page_size;
+        if (aligned_end > inst->file_size) aligned_end = inst->file_size;
+        uint64_t total = aligned_end - aligned_start;
+        if (total == 0) return;
+
+        void *base = (char *)inst->region + aligned_start;
+
+        /* Commit + make writable. If the commit charge limit is hit, fall
+         * back silently — demand-paging will still serve future accesses. */
+        void *committed = VirtualAlloc(base, (SIZE_T)total, MEM_COMMIT, PAGE_READWRITE);
+        if (!committed) {
+            fprintf(stderr, "[pmem_mmap] prefetch commit failed at %p (%llu MB): err=%lu — falling back\n",
+                    base, (unsigned long long)(total / (1024 * 1024)),
+                    (unsigned long)GetLastError());
+            return;
+        }
+
+        HANDLE hFile = (HANDLE)file_backend_handle(inst->fb);
+        if (!hFile || hFile == INVALID_HANDLE_VALUE) {
+            fprintf(stderr, "[pmem_mmap] prefetch: bad file handle\n");
+            return;
+        }
+
+        const uint64_t chunk = 4ULL * 1024 * 1024;
+        uint64_t done = 0;
+        while (done < total) {
+            uint64_t n = (total - done > chunk) ? chunk : (total - done);
+            OVERLAPPED ov = {0};
+            uint64_t off = aligned_start + done;
+            ov.Offset     = (DWORD)(off & 0xFFFFFFFF);
+            ov.OffsetHigh = (DWORD)(off >> 32);
+            DWORD bytes_read = 0;
+            if (!ReadFile(hFile, (char *)base + done, (DWORD)n, &bytes_read, &ov)) {
+                fprintf(stderr, "[pmem_mmap] prefetch ReadFile off=%llu len=%llu err=%lu\n",
+                        (unsigned long long)off, (unsigned long long)n,
+                        (unsigned long)GetLastError());
+                break;
+            }
+            done += bytes_read;
+            if (bytes_read < n) break;
+        }
+        fprintf(stderr, "[pmem_mmap] prefetch region=%d off=%llu len=%llu MB done=%llu MB\n",
+                i, (unsigned long long)aligned_start,
+                (unsigned long long)(total / (1024 * 1024)),
+                (unsigned long long)(done / (1024 * 1024)));
+        return;
+    }
+}
+
 #endif /* _WIN32 */
 
 #ifdef __APPLE__

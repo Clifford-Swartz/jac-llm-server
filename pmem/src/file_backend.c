@@ -112,14 +112,15 @@ file_backend_t *file_backend_create(const char *path, uint64_t total_bytes) {
 
 #ifdef _WIN32
     /* Open or create the backing file.
-     * Note: NOT using FILE_FLAG_NO_BUFFERING for now — it requires aligned
-     * buffers and aligned offsets. The SEH test uses malloc'd DRAM buffer
-     * which may not be sector-aligned. Can add O_DIRECT later. */
+     * jac-llm: read-only access + permissive sharing so we can open a model
+     * file that llama_file already holds. Sharing both READ and WRITE prevents
+     * ERROR_SHARING_VIOLATION (32) when reopening an in-use GGUF.
+     * For a writable scratch (NAND tier) backend, restore RDWR + OPEN_ALWAYS. */
     fb->hFile = CreateFileA(path,
-        GENERIC_READ | GENERIC_WRITE,
-        FILE_SHARE_READ,
+        GENERIC_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE,
         NULL,
-        OPEN_ALWAYS,   /* create if absent, open if exists */
+        OPEN_EXISTING,
         FILE_ATTRIBUTE_NORMAL,
         NULL);
     if (fb->hFile == INVALID_HANDLE_VALUE) {
@@ -241,3 +242,12 @@ int file_backend_fd(const file_backend_t *fb) {
     return fb ? fb->fd : -1;
 #endif
 }
+
+#ifdef _WIN32
+/* jac-llm: expose the raw HANDLE so pmem_mmap_prefetch can do bulk
+ * ReadFile directly into the SEH region without going page-by-page
+ * through cache_manager. Mirrors the role of file_backend_fd on POSIX. */
+void *file_backend_handle(const file_backend_t *fb) {
+    return fb ? (void *)fb->hFile : NULL;
+}
+#endif

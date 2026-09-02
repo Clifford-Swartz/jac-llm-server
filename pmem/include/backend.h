@@ -51,4 +51,9 @@ uint64_t file_backend_capacity(const file_backend_t *fb);
  */
 int file_backend_fd(const file_backend_t *fb);
 
+#ifdef _WIN32
+/* Windows: returns the raw HANDLE for direct ReadFile use in prefetch. */
+void *file_backend_handle(const file_backend_t *fb);
+#endif
+
 #endif /* PMEM_BACKEND_H */
